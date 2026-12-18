@@ -1,0 +1,263 @@
+---
+title: Jira
+description: Jira Cloud adapter for Chat SDK. Answer @mentions in issue comments, reply in Atlassian Document Format, and read comment history.
+packageName: "@atlassian/jira-chat-sdk-adapter"
+slug: jira
+type: platform
+tagline: Jira Cloud adapter for Chat SDK, built by Atlassian. Each issue is a thread and its comments are messages, so your bot can answer @mentions in issue comments.
+community: true
+vendorOfficial: true
+author: Atlassian
+mdxBody: true
+---
+
+## Create a new bot
+
+Scaffold a Next.js bot with the Jira adapter using [`create-chat-sdk`](/docs/create-chat-sdk):
+
+<CreateChatSdk adapters="jira memory" />
+
+The generated app uses the [Memory state adapter](/adapters/official/memory) for local development. To add the adapter to an existing app, start at [Install](#install).
+
+## Install
+
+<PackageInstall package="@atlassian/jira-chat-sdk-adapter chat @chat-adapter/shared" />
+
+The adapter requires Node.js 20 or later and `chat` and `@chat-adapter/shared` 4.17 or later. It's ESM only.
+
+## Quick start
+
+<Callout type="info">
+The adapter reads `JIRA_SITE`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, and `JIRA_WEBHOOK_SECRET` from the environment.
+</Callout>
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Chat } from "chat";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import {
+  createJiraAdapter,
+  createJiraChatLogger,
+} from "@atlassian/jira-chat-sdk-adapter";
+
+export const bot = new Chat({
+  userName: "jira-bot",
+  logger: createJiraChatLogger(),
+  adapters: { jira: createJiraAdapter() },
+  state: createMemoryState(),
+});
+
+bot.onNewMention(async (thread, message) => {
+  // Send later comments in this thread to onSubscribedMessage.
+  await thread.subscribe();
+  await thread.post(
+    `Thanks ${thread.mentionUser(message.author.userId)}, I'm on it.`
+  );
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  // Keep commenter text literal so it can't create Jira mentions.
+  await thread.post({ raw: `You said: ${message.text}` });
+});
+```
+
+Route Jira's webhook to `bot.webhooks.jira`:
+
+```typescript title="app/api/webhooks/jira/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request) {
+  return bot.webhooks.jira(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+The adapter responds to Jira before it processes the comment, so pass `waitUntil` on serverless platforms. The bot's name comes from the bot account's Jira display name, so `userName` is only a placeholder.
+
+See [`examples/basic`](https://github.com/atlassian/jira-chat-sdk-adapter/tree/v1.0.0/examples/basic) in the adapter repo for a complete bot.
+
+## Platform setup
+
+### Create the bot account
+
+Use an [Atlassian service account](https://support.atlassian.com/user-management/docs/understand-service-accounts/) with a scoped API token if you can. An organization admin creates one in Admin Hub under **Directory** > **Service accounts**. A regular account also works, and the adapter logs a warning at startup.
+
+Grant the account these project permissions in each project the bot serves:
+
+| Feature | Minimum project permissions |
+| --- | --- |
+| Receive comments and post replies | *Browse projects* and *Add comments* |
+| Edit replies or stream them incrementally | Also *Edit own comments* |
+| Delete replies | Also *Delete own comments* |
+
+The adapter refuses to start if the account has *Administer Jira* or *Administer projects*.
+
+### Create the API token
+
+Create a scoped API token with these granular scopes:
+
+```txt
+read:application-role:jira
+read:avatar:jira
+read:comment.property:jira
+read:comment:jira
+read:group:jira
+read:permission:jira
+read:project-role:jira
+read:project:jira
+read:user:jira
+write:comment:jira
+```
+
+Thread information, project information, listing issues, and deleting replies need extra scopes. See [API Token Scopes](https://github.com/atlassian/jira-chat-sdk-adapter/tree/v1.0.0#api-token-scopes) in the adapter README.
+
+### Create the webhook
+
+A Jira admin creates the webhook under **Settings** > **System** > **Webhooks**:
+
+1. Set **URL** to your webhook route, for example `https://your-app.com/api/webhooks/jira`.
+2. Set **Secret** to the value of `JIRA_WEBHOOK_SECRET`. Generate it with `openssl rand -hex 32`. The adapter rejects requests without a valid `X-Hub-Signature`.
+3. Select the **Comment created** event. Also select **Comment updated** to answer mentions added by editing a comment.
+4. Optionally, set **JQL** to limit the webhook to some projects, for example `project = PROJ`.
+
+Jira Automation's **Send web request** action and Forge triggers can't sign requests this way, so the adapter rejects them.
+
+## Configuration
+
+Every option falls back to its environment variable.
+
+<TypeTable
+  type={{
+    site: {
+      type: "string",
+      description:
+        "Jira site as a subdomain, hostname, URL, or API gateway URL. Falls back to `JIRA_SITE`.",
+    },
+    cloudId: {
+      type: "string",
+      description:
+        "Site cloud ID. Skips the lookup at startup. Falls back to `JIRA_CLOUD_ID`.",
+    },
+    apiBaseUrl: {
+      type: "string",
+      description:
+        "API address, without `/rest/api/3`. Defaults to the Atlassian API gateway. Falls back to `JIRA_API_BASE_URL`.",
+    },
+    email: {
+      type: "string | (() => string | Promise<string>)",
+      description:
+        "Bot account email or a resolver called once per operation. Falls back to `JIRA_EMAIL`.",
+    },
+    apiToken: {
+      type: "string | (() => string | Promise<string>)",
+      description:
+        "Bot account API token or a resolver called once per operation. Falls back to `JIRA_API_TOKEN`.",
+    },
+    webhookSecret: {
+      type: "string | (() => string | Promise<string>)",
+      description:
+        "Webhook HMAC secret or a resolver called once per request. Falls back to `JIRA_WEBHOOK_SECRET`.",
+    },
+    botName: {
+      type: "string",
+      description:
+        "Name the Chat SDK matches as `@name` in comment text. Falls back to `JIRA_BOT_NAME`, then the account's display name.",
+    },
+    botAccountId: {
+      type: "string",
+      description:
+        "Bot account ID. When set, it must match the API token's account. Falls back to `JIRA_BOT_ACCOUNT_ID`.",
+    },
+    processEdits: {
+      type: "boolean",
+      default: "true",
+      description: "Answer a mention added by editing a comment.",
+    },
+    streaming: {
+      type: "boolean",
+      default: "false",
+      description:
+        "Post streamed replies incrementally instead of as one comment. Falls back to `JIRA_STREAMING`.",
+    },
+    logger: {
+      type: "Logger",
+      description: "Destination for adapter diagnostics. Defaults to the Chat SDK logger.",
+    },
+  }}
+/>
+
+When an `email` or `apiToken` resolver returns a different pair, the adapter runs its startup checks again before using it.
+
+### Environment variables
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `JIRA_SITE` | Yes, unless `JIRA_CLOUD_ID` or `JIRA_API_BASE_URL` is set | Jira site. |
+| `JIRA_EMAIL` | Yes | Bot account email. |
+| `JIRA_API_TOKEN` | Yes | Bot account API token. |
+| `JIRA_WEBHOOK_SECRET` | Yes | Webhook HMAC secret. |
+| `JIRA_CLOUD_ID` | No | Site cloud ID. |
+| `JIRA_API_BASE_URL` | No | API address override. |
+| `JIRA_BOT_NAME` | No | Bot name. `BOT_USERNAME` also works. |
+| `JIRA_BOT_ACCOUNT_ID` | No | Bot account ID. |
+| `JIRA_STREAMING` | No | `true` or `1` posts streamed replies incrementally. |
+
+## Threads and messages
+
+| Chat SDK | Jira | ID format |
+| --- | --- | --- |
+| Channel | Project | `jira:{projectKey}` |
+| Thread | Issue | `jira:{issueKey}` |
+| Message | Comment | Comment ID |
+
+A comment that @mentions the bot goes to `onNewMention`. Other comments in a subscribed thread go to `onSubscribedMessage`. The adapter detects mentions by the bot's account ID. The Chat SDK also matches a typed `@name` in the text.
+
+An edit that adds a mention of the bot is handled once per comment, like a new mention. The adapter ignores other edits, deleted comments, and the bot's own comments.
+
+### Restricted comments
+
+A reply sent with `thread.post()` keeps the triggering comment's Jira group or project role. Each audience on an issue is a separate thread, so keep the thread ID your handler received. Rebuilding it from the issue key selects the unrestricted thread.
+
+## Replies
+
+Plain text, markdown, markdown ASTs, and cards are converted to [Atlassian Document Format](https://developer.atlassian.com/cloud/jira/platform/apis/document/structure/). `{ raw }` posts text as it is.
+
+`thread.mentionUser(accountId)` becomes a Jira @mention, which notifies the person. Any `<@accountId>` in a text or markdown reply does the same, so post text you didn't write with `{ raw }`.
+
+The adapter edits and deletes only comments written by the bot account.
+
+Cards become formatted comments. Buttons and selects are left out, because a comment can't send an action back. Link buttons and images become links.
+
+### Streaming
+
+By default, the adapter waits for the whole answer and posts it as one comment, because Jira's issue view only shows a comment's edits after a refresh. Set `streaming: true` to post a placeholder and edit it as text arrives. This needs *Edit own comments*.
+
+## Security
+
+Anyone who can comment on an issue the webhook covers can send text to your bot. On service projects, that includes portal customers. If your bot passes comments to an AI agent, treat every comment as untrusted input:
+
+- Check `message.author` in every handler to decide who can trigger the bot.
+- Give the bot account access only to the projects the webhook covers.
+- Give the agent as few tools as possible.
+
+See [Prompt injection](https://github.com/atlassian/jira-chat-sdk-adapter/blob/v1.0.0/SECURITY.md#prompt-injection) in the adapter's security policy.
+
+## Limitations
+
+- Webhook bodies are limited to 1 MiB. Larger requests get HTTP 413.
+- Replies over Jira's comment size limit fail.
+- `addReaction` and `removeReaction` throw `NotImplementedError`, because Jira has no public reactions API.
+- `startTyping` does nothing, because Jira has no typing indicator.
+- `openDM`, `openModal`, `postEphemeral`, and `scheduleMessage` aren't supported.
+
+## Feature support
+
+<FeatureSupport />
+
+## Resources
+
+- [Adapter README](https://github.com/atlassian/jira-chat-sdk-adapter/tree/v1.0.0)
+- [`examples/basic`](https://github.com/atlassian/jira-chat-sdk-adapter/tree/v1.0.0/examples/basic)
+- [Security policy](https://github.com/atlassian/jira-chat-sdk-adapter/blob/v1.0.0/SECURITY.md)
+- [Jira webhooks](https://developer.atlassian.com/cloud/jira/platform/webhooks/)
